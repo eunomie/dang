@@ -245,6 +245,71 @@ func TestLoadProjectConfig(t *testing.T) {
 	require.Equal(t, "./importclash", config.Imports["ZClash"].Path)
 }
 
+func TestImportModules(t *testing.T) {
+	load := func(t *testing.T, contents string) *ProjectConfig {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "dang.toml")
+		require.NoError(t, os.WriteFile(path, []byte(contents), 0644))
+		config, err := LoadProjectConfig(path)
+		require.NoError(t, err)
+		return config
+	}
+
+	modules, err := load(t, `
+[imports.Dagger]
+dagger = "v1.0.0"
+
+[imports.Dagger.modules.prefs]
+source = "../prefs"
+
+[imports.Dagger.modules.helpers]
+source = "github.com/org/helpers@v1"
+pin = "6c883f657933ecb06ae86d56d9cd1f8785346bb1"
+`).ImportModules()
+	require.NoError(t, err)
+	require.Equal(t, map[string]ImportModule{
+		"prefs":   {Source: "../prefs"},
+		"helpers": {Source: "github.com/org/helpers@v1", Pin: "6c883f657933ecb06ae86d56d9cd1f8785346bb1"},
+	}, modules)
+
+	for _, tc := range []struct {
+		name   string
+		config string
+		err    string
+	}{
+		{
+			name:   "modules under two imports",
+			config: "[imports.Dagger]\ndagger = \"v1.0.0\"\n[imports.Dagger.modules.prefs]\nsource = \"../prefs\"\n[imports.Other]\ndagger = \"v1.0.0\"\n[imports.Other.modules.lint]\nsource = \"../lint\"\n",
+			err:    `imports "Dagger" and "Other" both declare modules`,
+		},
+		{
+			name:   "no Dagger version",
+			config: "[imports.Dagger]\ndagger = true\n[imports.Dagger.modules.prefs]\nsource = \"../prefs\"\n",
+			err:    `import "Dagger" declares modules but no Dagger version`,
+		},
+		{
+			name:   "not a Dagger import",
+			config: "[imports.Api]\nschema = \"./schema.graphqls\"\n[imports.Api.modules.prefs]\nsource = \"../prefs\"\n",
+			err:    `import "Api" declares modules but no Dagger version`,
+		},
+		{
+			name:   "no source",
+			config: "[imports.Dagger]\ndagger = \"v1.0.0\"\n[imports.Dagger.modules.prefs]\nsource = \" \"\n",
+			err:    `import "Dagger": module "prefs" declares no source`,
+		},
+		{
+			name:   "pinned path",
+			config: "[imports.Dagger]\ndagger = \"v1.0.0\"\n[imports.Dagger.modules.prefs]\nsource = \"../prefs\"\npin = \"abc\"\n",
+			err:    `import "Dagger": module "prefs" pins "../prefs", a path; only a Git source takes a pin`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := load(t, tc.config).ImportModules()
+			require.ErrorContains(t, err, tc.err)
+		})
+	}
+}
+
 func TestDaggerImportSource(t *testing.T) {
 	t.Run("parses dagger = true", func(t *testing.T) {
 		dir := t.TempDir()

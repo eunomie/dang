@@ -100,6 +100,32 @@ type ImportSource struct {
 	// Headers contains additional HTTP headers for the endpoint.
 	// Values support ${ENV_VAR} expansion.
 	Headers map[string]string `toml:"headers,omitempty"`
+
+	// Modules names modules for the import to load, each by its key. An
+	// import that declares a Dagger version is what loads them, so only
+	// such an import may declare modules, and only one import may. Dang
+	// reads and checks them (see ImportModules) but does not load them:
+	//
+	//   [imports.Dagger]
+	//   dagger = "v1.0.0"
+	//
+	//   [imports.Dagger.modules.prefs]
+	//   source = "../prefs"
+	//
+	//   [imports.Dagger.modules.helpers]
+	//   source = "github.com/org/helpers@v1"
+	//   pin = "6c883f657933ecb06ae86d56d9cd1f8785346bb1"
+	Modules map[string]ImportModule `toml:"modules,omitempty"`
+}
+
+// ImportModule is a module that an import declares (see
+// ImportSource.Modules).
+type ImportModule struct {
+	// Source is a path relative to dang.toml or a Git ref.
+	Source string `toml:"source"`
+
+	// Pin is the commit a Git Source resolves to.
+	Pin string `toml:"pin,omitempty"`
 }
 
 // LoadProjectConfig loads a dang.toml file from the given path.
@@ -140,6 +166,40 @@ func FindProjectConfig(dir string) (string, *ProjectConfig, error) {
 		}
 		dir = parent
 	}
+}
+
+// ImportModules returns the modules the config's imports declare, checked, or
+// nil if none do. Only one import may declare modules, and it must declare a
+// Dagger version, since that import is what loads them. Dang does not load
+// them; an embedder that does reads them here.
+func (config *ProjectConfig) ImportModules() (map[string]ImportModule, error) {
+	var declaredBy string
+	var modules map[string]ImportModule
+	for _, name := range slices.Sorted(maps.Keys(config.Imports)) {
+		source := config.Imports[name]
+		if len(source.Modules) == 0 {
+			continue
+		}
+		if declaredBy != "" {
+			return nil, fmt.Errorf("imports %q and %q both declare modules; declare them under one import", declaredBy, name)
+		}
+		if source.Dagger.VersionString() == "" {
+			return nil, fmt.Errorf("import %q declares modules but no Dagger version", name)
+		}
+		for _, modName := range slices.Sorted(maps.Keys(source.Modules)) {
+			mod := source.Modules[modName]
+			if strings.TrimSpace(mod.Source) == "" {
+				return nil, fmt.Errorf("import %q: module %q declares no source", name, modName)
+			}
+			// A path is never a Git ref. Telling other sources apart is
+			// left to what loads them.
+			if mod.Pin != "" && (strings.HasPrefix(mod.Source, ".") || strings.HasPrefix(mod.Source, "/")) {
+				return nil, fmt.Errorf("import %q: module %q pins %q, a path; only a Git source takes a pin", name, modName, mod.Source)
+			}
+		}
+		declaredBy, modules = name, source.Modules
+	}
+	return modules, nil
 }
 
 // ResolveImportConfigs converts project config imports into ImportConfigs
